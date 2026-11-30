@@ -1,0 +1,31 @@
+appId: com.monolith.discipline.os
+productName: MONOLITH
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/tray-*.png
+  - build/icon.png
+  - build/icon.ico
+  - node_modules/**/*
+  - package.json
+extraMetadata:
+  main: dist-electron/main.js
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: MONOLITH-${version}-win-portable.exe

@@ -1,0 +1,284 @@
+@import "tailwindcss";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+@import "@fontsource/inter/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+@import "@fontsource/jetbrains-mono/700.css";
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #09090B;
+    color: #F4F4F5;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  * {
+    border-color: #27272A;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Global Theme Variables */
+:root,
+:root[data-theme='obsidian'] {
+  color-scheme: dark;
+  --m-bg: #09090b;
+  --m-card: #121215;
+  --m-elev: #18181b;
+  --m-border: #27272a;
+  --m-border-strong: #3f3f46;
+  --m-accent: #10b981;
+  --m-accent-hover: #059669;
+  --m-accent-ink: #09090b;
+  --m-chart-grid: #27272a;
+  --m-chart-axis: #71717a;
+  --m-heat-empty: #18181b;
+}
+
+:root[data-theme='oled'] {
+  color-scheme: dark;
+  --m-bg: #000000;
+  --m-card: #09090b;
+  --m-elev: #111115;
+  --m-border: #1e1e24;
+  --m-border-strong: #32323c;
+  --m-accent: #10b981;
+  --m-accent-hover: #059669;
+  --m-accent-ink: #09090b;
+  --m-chart-grid: #1e1e24;
+  --m-chart-axis: #71717a;
+  --m-heat-empty: #121216;
+}
+
+:root[data-theme='amber'] {
+  color-scheme: dark;
+  --m-bg: #0b0a08;
+  --m-card: #15130f;
+  --m-elev: #1e1a14;
+  --m-border: #332c22;
+  --m-border-strong: #4a4032;
+  --m-accent: #f59e0b;
+  --m-accent-hover: #d97706;
+  --m-accent-ink: #09090b;
+  --m-chart-grid: #332c22;
+  --m-chart-axis: #a18867;
+  --m-heat-empty: #1e1a14;
+}
+
+:root[data-theme='arctic'] {
+  color-scheme: dark;
+  --m-bg: #070b10;
+  --m-card: #0e141d;
+  --m-elev: #151e2b;
+  --m-border: #233044;
+  --m-border-strong: #334663;
+  --m-accent: #38bdf8;
+  --m-accent-hover: #0284c7;
+  --m-accent-ink: #070b10;
+  --m-chart-grid: #233044;
+  --m-chart-axis: #64748b;
+  --m-heat-empty: #151e2b;
+}
+
+:root[data-theme='paper'] {
+  color-scheme: light;
+  --m-bg: #f4f4f2;
+  --m-card: #ffffff;
+  --m-elev: #e9e9e5;
+  --m-border: #d4d4d0;
+  --m-border-strong: #a1a1aa;
+  --m-accent: #059669;
+  --m-accent-hover: #047857;
+  --m-accent-ink: #ffffff;
+  --m-chart-grid: #d4d4d0;
+  --m-chart-axis: #52525b;
+  --m-heat-empty: #e4e4e7;
+}
+
+body {
+  background-color: var(--m-bg);
+}
+
+/* Surface & border overrides across active theme */
+:root[data-theme] .bg-\[\#09090B\] {
+  background-color: var(--m-bg) !important;
+}
+:root[data-theme] .bg-\[\#121215\] {
+  background-color: var(--m-card) !important;
+}
+:root[data-theme] .bg-\[\#18181B\] {
+  background-color: var(--m-elev) !important;
+}
+:root[data-theme] .bg-\[\#121215\]\/50 {
+  background-color: color-mix(in srgb, var(--m-card) 55%, transparent) !important;
+}
+:root[data-theme] .bg-\[\#18181B\]\/60 {
+  background-color: color-mix(in srgb, var(--m-elev) 65%, transparent) !important;
+}
+:root[data-theme] .bg-\[\#18181B\]\/40 {
+  background-color: color-mix(in srgb, var(--m-elev) 45%, transparent) !important;
+}
+:root[data-theme] .hover\:bg-\[\#18181B\]:hover {
+  background-color: var(--m-elev) !important;
+}
+:root[data-theme] .hover\:bg-\[\#27272A\]:hover {
+  background-color: var(--m-border) !important;
+}
+:root[data-theme] .border-\[\#27272A\],
+:root[data-theme] .border-t-\[\#27272A\],
+:root[data-theme] .border-b-\[\#27272A\] {
+  border-color: var(--m-border) !important;
+}
+:root[data-theme] .border-\[\#3F3F46\],
+:root[data-theme] .hover\:border-\[\#3F3F46\]:hover,
+:root[data-theme] .focus\:border-zinc-500:focus {
+  border-color: var(--m-border-strong) !important;
+}
+
+/* Accent overrides for non-emerald themes */
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .bg-\[\#10B981\] {
+  background-color: var(--m-accent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .bg-\[\#10B981\]\/10 {
+  background-color: color-mix(in srgb, var(--m-accent) 12%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .bg-\[\#10B981\]\/15 {
+  background-color: color-mix(in srgb, var(--m-accent) 17%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .bg-\[\#10B981\]\/20 {
+  background-color: color-mix(in srgb, var(--m-accent) 22%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .text-\[\#10B981\] {
+  color: var(--m-accent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .border-\[\#10B981\] {
+  border-color: var(--m-accent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .border-\[\#10B981\]\/30 {
+  border-color: color-mix(in srgb, var(--m-accent) 32%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .border-\[\#10B981\]\/40 {
+  border-color: color-mix(in srgb, var(--m-accent) 42%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .border-\[\#10B981\]\/50 {
+  border-color: color-mix(in srgb, var(--m-accent) 52%, transparent) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .hover\:bg-\[\#059669\]:hover {
+  background-color: var(--m-accent-hover) !important;
+}
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .hover\:border-\[\#10B981\]:hover,
+:root[data-theme]:not([data-theme='obsidian']):not([data-theme='oled']) .focus\:border-\[\#10B981\]:focus {
+  border-color: var(--m-accent) !important;
+}
+
+/* Light theme (PAPER) high-contrast ink adjustments */
+:root[data-theme='paper'] body {
+  color: #18181b;
+}
+:root[data-theme='paper'] .text-zinc-100,
+:root[data-theme='paper'] .text-zinc-200,
+:root[data-theme='paper'] .text-white {
+  color: #18181b !important;
+}
+:root[data-theme='paper'] .text-zinc-300 {
+  color: #27272a !important;
+}
+:root[data-theme='paper'] .text-zinc-400 {
+  color: #52525b !important;
+}
+:root[data-theme='paper'] .text-zinc-500,
+:root[data-theme='paper'] .text-zinc-600 {
+  color: #71717a !important;
+}
+:root[data-theme='paper'] .bg-\[\#10B981\].text-zinc-950,
+:root[data-theme='paper'] .bg-\[\#EF4444\].text-zinc-950 {
+  color: #ffffff !important;
+}
+:root[data-theme='paper'] .bg-\[\#10B981\].text-zinc-950 svg {
+  color: #ffffff !important;
+}
+:root[data-theme='paper'] .monolith-force-dark,
+:root[data-theme='paper'] .monolith-force-dark .bg-\[\#09090B\] {
+  background-color: #09090b !important;
+}
+:root[data-theme='paper'] .monolith-force-dark .bg-\[\#121215\] {
+  background-color: #121215 !important;
+}
+:root[data-theme='paper'] .monolith-force-dark .border-\[\#27272A\] {
+  border-color: #27272a !important;
+}
+:root[data-theme='paper'] .monolith-force-dark .text-zinc-100,
+:root[data-theme='paper'] .monolith-force-dark .text-zinc-200,
+:root[data-theme='paper'] .monolith-force-dark .text-white {
+  color: #f4f4f5 !important;
+}
+:root[data-theme='paper'] .monolith-force-dark .text-zinc-400,
+:root[data-theme='paper'] .monolith-force-dark .text-zinc-500 {
+  color: #a1a1aa !important;
+}
+
+/* Compact Density Mode */
+:root[data-density='compact'] main {
+  padding: 0.75rem !important;
+}
+@media (min-width: 768px) {
+  :root[data-density='compact'] main {
+    padding: 0.95rem 1.15rem !important;
+  }
+}
+:root[data-density='compact'] .rounded-\[6px\].p-5 {
+  padding: 0.9rem !important;
+}
+:root[data-density='compact'] .rounded-\[6px\].p-4 {
+  padding: 0.72rem !important;
+}
+:root[data-density='compact'] main .space-y-4 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 0.65rem !important;
+}
+
+/* Strict minimal scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--m-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--m-border);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--m-border-strong);
+}
+
+/* Custom drag region for frameless/titlebar integration if needed */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
