@@ -21,10 +21,29 @@ CREATE TABLE IF NOT EXISTS tasks (
   category TEXT NOT NULL DEFAULT 'DEEP_WORK',
   notes TEXT NOT NULL DEFAULT '',
   completed_at TEXT,
+  template_sync_id TEXT,
   created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_date ON tasks(date, start_time);
+
+CREATE TABLE IF NOT EXISTS weekly_template_slots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sync_id TEXT,
+  updated_at TEXT,
+  deleted_at TEXT,
+  day_of_week INTEGER NOT NULL CHECK(day_of_week BETWEEN 0 AND 6),
+  title TEXT NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'DEEP_WORK',
+  notes TEXT NOT NULL DEFAULT '',
+  strict_locked INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_weekly_tpl_dow ON weekly_template_slots(day_of_week, start_time);
 
 CREATE TABLE IF NOT EXISTS habits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

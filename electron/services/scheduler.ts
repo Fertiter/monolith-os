@@ -1,4 +1,5 @@
 import type { SqliteDatabase } from '../db/seed';
+import { materializeWeeklyTemplateRange } from '../db/coreOps';
 import type { Task } from '../types';
 import { fmtDate, getNumericSetting, getSettingValue } from './analytics';
 import { sendWindowsToast } from './notifications';
@@ -22,10 +23,16 @@ export function runStrictModeTick(db: SqliteDatabase): { changed: boolean } {
 
   const strictMode = getSettingValue(db, 'strict_mode', 'true') === 'true';
   const notificationsEnabled = getSettingValue(db, 'notifications_enabled', 'true') === 'true';
+  const autoApplyTemplate = getSettingValue(db, 'auto_apply_weekly_template', 'true') === 'true';
   const dailyLimit = getNumericSetting(db, 'daily_spend_limit', 85);
   const currency = getSettingValue(db, 'currency_symbol', 'BYN');
 
   let changed = false;
+
+  if (autoApplyTemplate) {
+    const { createdCount } = materializeWeeklyTemplateRange(db, todayStr, 7);
+    if (createdCount > 0) changed = true;
+  }
 
   // Auto-fail any overdue tasks on past days that stayed PENDING or ACTIVE
   if (strictMode) {

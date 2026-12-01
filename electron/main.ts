@@ -3,17 +3,23 @@ import path from 'node:path';
 import type { SqliteDatabase } from './db/seed';
 import {
   applySuggestedSchedule,
+  applyWeeklyTemplateToRange,
   createDream,
   createHabit,
   createHabitsBatch,
   createSavingsOperation,
   createTask,
   createTransaction,
+  createWeeklyTemplateSlots,
   deleteDream,
   deleteHabit,
   deleteSavingsOperation,
   deleteTask,
   deleteTransaction,
+  deleteWeeklyTemplateSlot,
+  duplicateScheduleDay,
+  duplicateScheduleWeek,
+  duplicateWeeklyTemplateDay,
   exportDatabaseJson,
   fulfillDream,
   getAiAudits,
@@ -24,6 +30,8 @@ import {
   getSettings,
   getTasksByDate,
   getTransactions,
+  getWeeklyTemplate,
+  importWeekToTemplate,
   logRelapse,
   logUrgeDefeat,
   openDatabase,
@@ -33,6 +41,7 @@ import {
   updateHabit,
   updateSettings,
   updateTask,
+  updateWeeklyTemplateSlot,
   upsertDailyCheckin,
 } from './db/database';
 import { resetCleanDatabase, seedDatabase } from './db/seed';
@@ -183,6 +192,54 @@ function registerIpc() {
     const res = runStrictModeTick(db);
     updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
     if (res.changed) scheduleDebouncedSync();
+    return res;
+  });
+
+  ipcMain.handle('schedule:tplList', () => getWeeklyTemplate(db));
+  ipcMain.handle('schedule:tplCreate', (_e, input) => {
+    const res = createWeeklyTemplateSlots(db, input);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:tplUpdate', (_e, id: number, patch) => {
+    const res = updateWeeklyTemplateSlot(db, id, patch);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:tplDelete', (_e, id: number) => {
+    deleteWeeklyTemplateSlot(db, id);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    scheduleDebouncedSync();
+  });
+  ipcMain.handle('schedule:tplDupDay', (_e, sourceDay: number, targetDays: number[], overwrite?: boolean) => {
+    const res = duplicateWeeklyTemplateDay(db, sourceDay, targetDays, overwrite);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:tplImportWeek', (_e, anchorDate: string, overwrite?: boolean) => {
+    const res = importWeekToTemplate(db, anchorDate, overwrite);
+    scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:tplApply', (_e, startDate: string, daysCount?: number, overwriteExisting?: boolean) => {
+    const res = applyWeeklyTemplateToRange(db, startDate, daysCount, overwriteExisting);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    if (res.createdCount > 0) scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:dupWeek', (_e, sourceAnchorDate: string, targetAnchorDate: string, overwrite?: boolean) => {
+    const res = duplicateScheduleWeek(db, sourceAnchorDate, targetAnchorDate, overwrite);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    if (res.createdCount > 0 || overwrite) scheduleDebouncedSync();
+    return res;
+  });
+  ipcMain.handle('schedule:dupDay', (_e, sourceDate: string, targetDate: string, overwrite?: boolean) => {
+    const res = duplicateScheduleDay(db, sourceDate, targetDate, overwrite);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    if (res.createdCount > 0 || overwrite) scheduleDebouncedSync();
     return res;
   });
 
@@ -356,6 +413,7 @@ function registerIpc() {
   ipcMain.handle('sync:now', async (_e, reason?: 'MANUAL' | 'AUTO' | 'STARTUP') => {
     const res = await syncWithTelegram(db, reason || 'MANUAL');
     if (res.pulledCount > 0) {
+      runStrictModeTick(db);
       updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
       mainWindow?.webContents.send('monolith:state-changed');
     }
@@ -446,6 +504,7 @@ if (!gotLock) {
       ) {
         const res = await syncWithTelegram(db, 'AUTO');
         if (res.pulledCount > 0) {
+          runStrictModeTick(db);
           updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
         }
         mainWindow?.webContents.send('monolith:state-changed');

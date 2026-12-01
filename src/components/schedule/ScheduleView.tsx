@@ -3,23 +3,39 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Lock,
+  Pencil,
   Plus,
+  Repeat,
   Sparkles,
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
-import type { ScheduleWorkload, Task, TaskStatus, WorkloadMode } from '../../types';
+import type {
+  ScheduleWorkload,
+  Task,
+  TaskStatus,
+  WeeklyTemplateSlot,
+  WorkloadMode,
+} from '../../types';
 import {
   addDaysStr,
   formatCountdownSeconds,
+  getMondayOfWeekStr,
   getTodayStr,
   minutesToHHMM,
   pad2,
   timeToMinutes,
 } from '../../utils/dates';
 import { AiAutoScheduleModal } from './AiAutoScheduleModal';
+import { WeeklyTemplateModal } from './WeeklyTemplateModal';
 import { ScheduleWorkloadPanel } from './ScheduleWorkloadPanel';
+import {
+  MINIMAL_DAY_SKELETON,
+  MINIMAL_SLOT_PRESETS,
+  SCHEDULE_CATEGORIES,
+} from './scheduleConstants';
 import { DarkDatePicker } from '../common/DarkPickers';
 import { DarkTimeWheelPicker } from '../common/DarkTimeWheelPicker';
 
@@ -30,6 +46,8 @@ interface ScheduleViewProps {
   workload: ScheduleWorkload | null;
   workloadMode: WorkloadMode;
   onChangeWorkloadMode: (m: WorkloadMode) => void;
+  weeklyTemplate: WeeklyTemplateSlot[];
+  autoApplyWeeklyTemplate: boolean;
   nowMs: number;
   strictModeGlobal: boolean;
   onRefresh: () => Promise<void>;
@@ -39,27 +57,6 @@ interface ScheduleViewProps {
 const START_HOUR = 5;
 const END_HOUR = 24;
 const PX_PER_HOUR = 64;
-const CATEGORIES = ['ФОКУС', 'ДИСЦИПЛИНА', 'ЗДОРОВЬЕ', 'ОБУЧЕНИЕ', 'ОПЕРАЦИИ'];
-
-const MINIMAL_SLOT_PRESETS = [
-  { label: 'Подъем', title: 'Подъем и утренний протокол', durationMin: 30, category: 'ДИСЦИПЛИНА' },
-  { label: 'Еда', title: 'Прием пищи', durationMin: 30, category: 'ЗДОРОВЬЕ' },
-  { label: 'Зал', title: 'Зал / Тренировка', durationMin: 90, category: 'ЗДОРОВЬЕ' },
-  { label: 'Фокус', title: 'Глубокий фокус / Работа', durationMin: 90, category: 'ФОКУС' },
-  { label: 'Чтение', title: 'Чтение', durationMin: 45, category: 'ОБУЧЕНИЕ' },
-  { label: 'Прогулка', title: 'Прогулка на воздухе', durationMin: 40, category: 'ЗДОРОВЬЕ' },
-  { label: 'Отбой', title: 'План на завтра и отбой', durationMin: 30, category: 'ДИСЦИПЛИНА' },
-];
-
-const MINIMAL_DAY_SKELETON = [
-  { title: 'Подъем и утренний протокол', start_time: '07:00', end_time: '07:30', category: 'ДИСЦИПЛИНА' },
-  { title: 'Завтрак / Еда', start_time: '07:45', end_time: '08:15', category: 'ЗДОРОВЬЕ' },
-  { title: 'Глубокий фокус / Работа', start_time: '09:00', end_time: '11:00', category: 'ФОКУС' },
-  { title: 'Обед / Еда', start_time: '13:00', end_time: '13:30', category: 'ЗДОРОВЬЕ' },
-  { title: 'Зал / Тренировка', start_time: '18:00', end_time: '19:30', category: 'ЗДОРОВЬЕ' },
-  { title: 'Чтение', start_time: '21:00', end_time: '21:45', category: 'ОБУЧЕНИЕ' },
-  { title: 'План на завтра и отбой', start_time: '22:45', end_time: '23:15', category: 'ДИСЦИПЛИНА' },
-];
 
 const STATUS_RU: Record<TaskStatus, string> = {
   PENDING: 'ОЖИДАНИЕ',
@@ -75,6 +72,8 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   workload,
   workloadMode,
   onChangeWorkloadMode,
+  weeklyTemplate,
+  autoApplyWeeklyTemplate,
   nowMs,
   strictModeGlobal,
   onRefresh,
@@ -88,7 +87,21 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   const [endTime, setEndTime] = useState('23:00');
   const [category, setCategory] = useState('ФОКУС');
   const [errorMsg, setErrorMsg] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
   const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+
+  const [dupWeekTargetDate, setDupWeekTargetDate] = useState(() => addDaysStr(selectedDate, 7));
+  const [dupDayOpen, setDupDayOpen] = useState(false);
+  const [dupDayTargetDate, setDupDayTargetDate] = useState(() => addDaysStr(selectedDate, 1));
+  const [dupOverwrite, setDupOverwrite] = useState(false);
+  const [dupBusy, setDupBusy] = useState(false);
+
+  const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editStart, setEditStart] = useState('09:00');
+  const [editEnd, setEditEnd] = useState('10:00');
+  const [editCategory, setEditCategory] = useState('ФОКУС');
 
   useEffect(() => {
     const now = new Date(nowMs);
@@ -97,7 +110,11 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     const clampedEnd = Math.min(23 * 60 + 59, clampedStart + 60);
     setStartTime(minutesToHHMM(clampedStart));
     setEndTime(minutesToHHMM(clampedEnd));
+    setDupWeekTargetDate(addDaysStr(selectedDate, 7));
+    setDupDayTargetDate(addDaysStr(selectedDate, 1));
+    setEditingTaskId(null);
     setErrorMsg('');
+    setStatusMsg('');
   }, [selectedDate]);
 
   const handleStartTimeChange = (nextStart: string) => {
@@ -199,13 +216,134 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
 
   const handleDelete = async (task: Task) => {
     setErrorMsg('');
+    setStatusMsg('');
     try {
       await window.monolith.deleteTask(task.id);
+      if (editingTaskId === task.id) setEditingTaskId(null);
       await onRefresh();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Удаление заблокировано жестким режимом');
     }
   };
+
+  const handleEditStartChange = (nextStart: string) => {
+    setEditStart(nextStart);
+    const sMin = timeToMinutes(nextStart);
+    const eMin = timeToMinutes(editEnd);
+    if (eMin <= sMin) {
+      setEditEnd(minutesToHHMM(Math.min(23 * 60 + 59, sMin + 60)));
+    }
+  };
+
+  const startEditTask = (task: Task) => {
+    setEditingTaskId(task.id);
+    setEditTitle(task.title);
+    setEditStart(task.start_time);
+    setEditEnd(task.end_time);
+    setEditCategory(task.category || 'ФОКУС');
+    setErrorMsg('');
+    setStatusMsg('');
+  };
+
+  const handleSaveEditTask = async (taskId: number) => {
+    setErrorMsg('');
+    setStatusMsg('');
+    if (!editTitle.trim()) {
+      setErrorMsg('Введите название слота');
+      return;
+    }
+    if (timeToMinutes(editEnd) <= timeToMinutes(editStart)) {
+      setErrorMsg('Время окончания должно быть позже начала');
+      return;
+    }
+    try {
+      await window.monolith.updateTask(taskId, {
+        title: editTitle.trim(),
+        start_time: editStart,
+        end_time: editEnd,
+        category: editCategory,
+      });
+      setEditingTaskId(null);
+      setStatusMsg('Слот расписания обновлён.');
+      await onRefresh();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка обновления слота');
+    }
+  };
+
+  const handleDuplicateDay = async (targetDate: string) => {
+    if (dupBusy) return;
+    setDupBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const res = await window.monolith.duplicateScheduleDay(selectedDate, targetDate, dupOverwrite);
+      await onRefresh();
+      setStatusMsg(
+        res.createdCount > 0
+          ? `День ${selectedDate} продублирован на ${targetDate}: +${res.createdCount} сл.`
+          : `Все слоты уже присутствуют на ${targetDate}.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка дублирования дня');
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
+  const handleDuplicateWeek = async (targetAnchor: string) => {
+    if (dupBusy) return;
+    setDupBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const tgtMon = getMondayOfWeekStr(targetAnchor);
+      const tgtSun = addDaysStr(tgtMon, 6);
+      const res = await window.monolith.duplicateScheduleWeek(
+        selectedDate,
+        targetAnchor,
+        dupOverwrite
+      );
+      await onRefresh();
+      setStatusMsg(
+        res.createdCount > 0
+          ? `Неделя скопирована в ${tgtMon.slice(5)}–${tgtSun.slice(5)}: +${res.createdCount} сл.`
+          : `Новых слотов для переноса в ${tgtMon.slice(5)}–${tgtSun.slice(5)} нет.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка дублирования недели');
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
+  const handleApplyTemplateToWeek = async () => {
+    if (dupBusy) return;
+    setDupBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const weekMon = getMondayOfWeekStr(selectedDate);
+      const res = await window.monolith.applyWeeklyTemplateToRange(weekMon, 7, dupOverwrite);
+      await onRefresh();
+      setStatusMsg(
+        res.createdCount > 0
+          ? `Постоянный шаблон применён к неделе: +${res.createdCount} сл.`
+          : 'Все доступные слоты шаблона уже есть в этой неделе.'
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка применения шаблона недели');
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
+  const activeTemplateCount = useMemo(
+    () => weeklyTemplate.filter((s) => s.active === 1).length,
+    [weeklyTemplate]
+  );
+  const weekMon = useMemo(() => getMondayOfWeekStr(selectedDate), [selectedDate]);
+  const weekSun = useMemo(() => addDaysStr(weekMon, 6), [weekMon]);
 
   const hours = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i);
 
@@ -262,20 +400,30 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-5 font-mono text-xs tabular-nums">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setTemplateModalOpen(true)}
+            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#18181B] hover:bg-[#27272A] border border-[#27272A] hover:border-[#10B981]/60 rounded-[4px] font-mono text-[11px] font-semibold text-zinc-200 transition-colors"
+            title="Постоянное расписание по дням недели (ПН–ВС)"
+          >
+            <Repeat className="w-3.5 h-3.5 text-[#10B981]" />
+            ПОСТОЯННАЯ НЕДЕЛЯ ({activeTemplateCount})
+          </button>
+
           {workload && (
-            <span className="text-zinc-400">
+            <span className="font-mono text-xs text-zinc-400 tabular-nums">
               ДИАПАЗОН: <strong className="text-zinc-200">{workload.label}</strong>
             </span>
           )}
-          <div>
+          <div className="font-mono text-xs tabular-nums">
             <span className="text-zinc-500">КПД ДНЯ: </span>
             <span className={stats.pct >= 80 ? 'text-[#10B981] font-bold' : 'text-[#EF4444] font-bold'}>
               {stats.pct}%
             </span>
           </div>
           <div
-            className={`px-2 py-0.5 rounded-[2px] border text-[10px] ${
+            className={`px-2 py-0.5 rounded-[2px] border font-mono text-[10px] ${
               strictModeGlobal
                 ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
                 : 'border-[#27272A] bg-[#18181B] text-zinc-400'
@@ -290,6 +438,64 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
         <div className="px-3 py-2 bg-[#EF4444]/10 border border-[#EF4444]/40 rounded-[4px] flex items-center gap-2 font-mono text-xs text-[#EF4444]">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="px-3 py-2 bg-[#10B981]/10 border border-[#10B981]/40 rounded-[4px] flex items-center gap-2 font-mono text-xs text-[#10B981]">
+          <Check className="w-3.5 h-3.5 shrink-0" />
+          <span>{statusMsg}</span>
+        </div>
+      )}
+
+      {workloadMode === 'WEEK' && (
+        <div className="bg-[#121215] border border-[#27272A] rounded-[6px] p-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] font-semibold text-zinc-300">
+              НЕДЕЛЯ {weekMon.slice(5)}–{weekSun.slice(5)}
+            </span>
+            <button
+              type="button"
+              disabled={dupBusy}
+              onClick={() => handleDuplicateWeek(addDaysStr(selectedDate, 7))}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#10B981] hover:bg-[#059669] disabled:opacity-45 text-zinc-950 font-mono text-[11px] font-bold rounded-[3px] transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              ДУБЛИРОВАТЬ → +7 ДНЕЙ
+            </button>
+            {activeTemplateCount > 0 && (
+              <button
+                type="button"
+                disabled={dupBusy}
+                onClick={handleApplyTemplateToWeek}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#18181B] hover:bg-[#27272A] border border-[#27272A] text-zinc-200 font-mono text-[11px] rounded-[3px] transition-colors"
+              >
+                <Repeat className="w-3.5 h-3.5 text-[#10B981]" />
+                ЗАПОЛНИТЬ ИЗ ШАБЛОНА
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <DarkDatePicker value={dupWeekTargetDate} onChange={setDupWeekTargetDate} />
+            <button
+              type="button"
+              disabled={dupBusy}
+              onClick={() => handleDuplicateWeek(dupWeekTargetDate)}
+              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-[#18181B] hover:bg-[#27272A] border border-[#27272A] text-zinc-200 font-mono text-[11px] rounded-[3px]"
+            >
+              КОПИРОВАТЬ В НЕДЕЛЮ
+            </button>
+            <label className="inline-flex items-center gap-1.5 font-mono text-[10px] text-zinc-400 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={dupOverwrite}
+                onChange={(e) => setDupOverwrite(e.target.checked)}
+                className="accent-[#10B981]"
+              />
+              Заменять открытые
+            </label>
+          </div>
         </div>
       )}
 
@@ -504,7 +710,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     onChange={(e) => setCategory(e.target.value)}
                     className="w-full bg-[#09090B] border border-[#27272A] rounded-[4px] px-2 py-1.5 font-mono text-xs text-zinc-100"
                   >
-                    {CATEGORIES.map((c) => (
+                    {SCHEDULE_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -523,9 +729,68 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
             </form>
 
             <div className="bg-[#121215] border border-[#27272A] rounded-[6px] p-4 space-y-2.5">
-              <div className="font-mono text-[11px] font-semibold tracking-wider text-zinc-400">
-                ИСПОЛНЕНИЕ СЛОТОВ ({tasks.length})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-mono text-[11px] font-semibold tracking-wider text-zinc-400">
+                  ИСПОЛНЕНИЕ СЛОТОВ ({tasks.length})
+                </div>
+                {tasks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={dupBusy}
+                      onClick={() => handleDuplicateDay(addDaysStr(selectedDate, 1))}
+                      className="px-2 py-1 bg-[#09090B] hover:bg-[#18181B] border border-[#27272A] rounded-[3px] font-mono text-[10px] text-zinc-300 hover:text-[#10B981]"
+                      title="Скопировать расписание этого дня на завтра"
+                    >
+                      ДУБЛЬ → ЗАВТРА
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dupBusy}
+                      onClick={() => handleDuplicateDay(addDaysStr(selectedDate, 7))}
+                      className="px-2 py-1 bg-[#09090B] hover:bg-[#18181B] border border-[#27272A] rounded-[3px] font-mono text-[10px] text-zinc-300 hover:text-[#10B981]"
+                      title="Скопировать расписание на этот же день через неделю"
+                    >
+                      → +7Д
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDupDayOpen((v) => !v)}
+                      className={`px-2 py-1 border rounded-[3px] font-mono text-[10px] ${
+                        dupDayOpen
+                          ? 'bg-[#10B981]/15 border-[#10B981] text-[#10B981]'
+                          : 'bg-[#09090B] border-[#27272A] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      ДАТА...
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {dupDayOpen && tasks.length > 0 && (
+                <div className="p-2.5 bg-[#09090B] border border-[#27272A] rounded-[4px] flex flex-wrap items-center gap-2">
+                  <DarkDatePicker value={dupDayTargetDate} onChange={setDupDayTargetDate} />
+                  <label className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dupOverwrite}
+                      onChange={(e) => setDupOverwrite(e.target.checked)}
+                      className="accent-[#10B981]"
+                    />
+                    Заменять открытые
+                  </label>
+                  <button
+                    type="button"
+                    disabled={dupBusy}
+                    onClick={() => handleDuplicateDay(dupDayTargetDate)}
+                    className="ml-auto px-2.5 py-1 bg-[#10B981] hover:bg-[#059669] text-zinc-950 font-mono text-[10px] font-bold rounded-[3px]"
+                  >
+                    СКОПИРОВАТЬ ДЕНЬ
+                  </button>
+                </div>
+              )}
+
               {tasks.length === 0 ? (
                 <div className="py-8 text-center font-mono text-xs text-zinc-600">
                   НЕТ ЗАПЛАНИРОВАННЫХ СЛОТОВ НА {selectedDate}
@@ -534,12 +799,72 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                 <div className="space-y-2 max-h-[430px] overflow-y-auto pr-1">
                   {tasks.map((task) => {
                     const isLockedFailed =
-                      task.status === 'FAILED' && (task.strict_locked === 1 || strictModeGlobal);
+                      task.status === 'FAILED' && strictModeGlobal && task.strict_locked === 1;
+                    const isEditable = !isLockedFailed && task.status !== 'DONE';
+                    const isEditing = editingTaskId === task.id;
                     const endSec = timeToMinutes(task.end_time) * 60;
                     const remSec =
                       isToday && task.status === 'ACTIVE'
                         ? Math.max(0, endSec - nowSecOfDay)
                         : 0;
+
+                    if (isEditing) {
+                      return (
+                        <div
+                          key={task.id}
+                          className="p-3 rounded-[4px] border border-[#10B981]/60 bg-[#09090B] space-y-2"
+                        >
+                          <input
+                            type="text"
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            className="w-full bg-[#121215] border border-[#27272A] focus:border-[#10B981] rounded-[4px] px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <DarkTimeWheelPicker
+                              value={editStart}
+                              onChange={handleEditStartChange}
+                              minHour={5}
+                              maxHour={23}
+                            />
+                            <DarkTimeWheelPicker
+                              value={editEnd}
+                              onChange={setEditEnd}
+                              minHour={5}
+                              maxHour={23}
+                              align="right"
+                            />
+                            <select
+                              value={editCategory}
+                              onChange={(e) => setEditCategory(e.target.value)}
+                              className="w-full min-h-[34px] bg-[#121215] border border-[#27272A] rounded-[4px] px-2 py-1 font-mono text-xs text-zinc-100"
+                            >
+                              {SCHEDULE_CATEGORIES.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingTaskId(null)}
+                              className="px-2.5 py-1 bg-[#18181B] border border-[#27272A] rounded-[3px] font-mono text-[10px] text-zinc-300"
+                            >
+                              ОТМЕНА
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditTask(task.id)}
+                              className="px-2.5 py-1 bg-[#10B981] hover:bg-[#059669] text-zinc-950 font-mono text-[10px] font-bold rounded-[3px]"
+                            >
+                              СОХРАНИТЬ
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
 
                     return (
                       <div
@@ -555,12 +880,21 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                         }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums mb-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums mb-0.5">
                             <span className="text-zinc-300">
                               {task.start_time}–{task.end_time}
                             </span>
                             <span className="text-zinc-600">·</span>
                             <span className="text-zinc-500">{task.category}</span>
+                            {task.template_sync_id && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1 rounded-[2px] border border-[#10B981]/30 text-[9px] text-[#10B981]"
+                                title="Создано из постоянного недельного шаблона"
+                              >
+                                <Repeat className="w-2.5 h-2.5" />
+                                ШАБЛОН
+                              </span>
+                            )}
                             {task.status === 'ACTIVE' && (
                               <span className="text-[#10B981] font-bold">
                                 [{formatCountdownSeconds(remSec)}]
@@ -604,6 +938,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                               >
                                 ЗАКРЫТЬ
                               </button>
+                              {isEditable && (
+                                <button
+                                  type="button"
+                                  onClick={() => startEditTask(task)}
+                                  className="p-1 text-zinc-500 hover:text-[#10B981]"
+                                  title="Изменить слот"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 onClick={() => handleDelete(task)}
                                 className="p-1 text-zinc-500 hover:text-[#EF4444]"
@@ -629,6 +973,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
         date={selectedDate}
         onClose={() => setAutoModalOpen(false)}
         onApplied={onRefresh}
+      />
+
+      <WeeklyTemplateModal
+        open={templateModalOpen}
+        selectedDate={selectedDate}
+        slots={weeklyTemplate}
+        autoApply={autoApplyWeeklyTemplate}
+        strictModeGlobal={strictModeGlobal}
+        onClose={() => setTemplateModalOpen(false)}
+        onRefresh={onRefresh}
       />
     </div>
   );

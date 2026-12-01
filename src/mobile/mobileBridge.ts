@@ -13,6 +13,7 @@ import {
 import { ensureSyncSchema } from '../../electron/db/syncSchema';
 import {
   applySuggestedSchedule,
+  applyWeeklyTemplateToRange,
   buildDatabaseExportPayload,
   createDream,
   createHabit,
@@ -20,11 +21,16 @@ import {
   createSavingsOperation,
   createTask,
   createTransaction,
+  createWeeklyTemplateSlots,
   deleteDream,
   deleteHabit,
   deleteSavingsOperation,
   deleteTask,
   deleteTransaction,
+  deleteWeeklyTemplateSlot,
+  duplicateScheduleDay,
+  duplicateScheduleWeek,
+  duplicateWeeklyTemplateDay,
   fulfillDream,
   getAiAudits,
   getCheckinByDate,
@@ -34,6 +40,8 @@ import {
   getSettings,
   getTasksByDate,
   getTransactions,
+  getWeeklyTemplate,
+  importWeekToTemplate,
   logRelapse,
   logUrgeDefeat,
   setPrimaryDream,
@@ -42,6 +50,7 @@ import {
   updateHabit,
   updateSettings,
   updateTask,
+  updateWeeklyTemplateSlot,
   upsertDailyCheckin,
 } from '../../electron/db/coreOps';
 import {
@@ -565,6 +574,46 @@ export async function initializeMobileBridge(): Promise<MonolithApi> {
     tickStrictMode: async () => {
       const res = runStrictModeTick(db);
       if (res.changed) scheduleDebouncedSync();
+      return res;
+    },
+    getWeeklyTemplate: async () => getWeeklyTemplate(db),
+    createWeeklyTemplateSlots: async (input) => {
+      const res = createWeeklyTemplateSlots(db, input);
+      scheduleDebouncedSync();
+      return res;
+    },
+    updateWeeklyTemplateSlot: async (id, patch) => {
+      const res = updateWeeklyTemplateSlot(db, id, patch);
+      scheduleDebouncedSync();
+      return res;
+    },
+    deleteWeeklyTemplateSlot: async (id) => {
+      deleteWeeklyTemplateSlot(db, id);
+      scheduleDebouncedSync();
+    },
+    duplicateWeeklyTemplateDay: async (sourceDay, targetDays, overwrite) => {
+      const res = duplicateWeeklyTemplateDay(db, sourceDay, targetDays, overwrite);
+      scheduleDebouncedSync();
+      return res;
+    },
+    importWeekToTemplate: async (anchorDate, overwrite) => {
+      const res = importWeekToTemplate(db, anchorDate, overwrite);
+      scheduleDebouncedSync();
+      return res;
+    },
+    applyWeeklyTemplateToRange: async (startDate, daysCount, overwriteExisting) => {
+      const res = applyWeeklyTemplateToRange(db, startDate, daysCount, overwriteExisting);
+      if (res.createdCount > 0) scheduleDebouncedSync();
+      return res;
+    },
+    duplicateScheduleWeek: async (sourceAnchorDate, targetAnchorDate, overwrite) => {
+      const res = duplicateScheduleWeek(db, sourceAnchorDate, targetAnchorDate, overwrite);
+      if (res.createdCount > 0 || overwrite) scheduleDebouncedSync();
+      return res;
+    },
+    duplicateScheduleDay: async (sourceDate, targetDate, overwrite) => {
+      const res = duplicateScheduleDay(db, sourceDate, targetDate, overwrite);
+      if (res.createdCount > 0 || overwrite) scheduleDebouncedSync();
       return res;
     },
 

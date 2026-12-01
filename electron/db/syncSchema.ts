@@ -18,6 +18,7 @@ export function newSyncId(): string {
 
 const SYNC_TABLES = [
   'tasks',
+  'weekly_template_slots',
   'habits',
   'habit_logs',
   'relapses',
@@ -49,6 +50,7 @@ export const SYNCABLE_SETTING_KEYS = [
   'day_end_hour',
   'ui_theme',
   'ui_compact',
+  'auto_apply_weekly_template',
 ] as const;
 
 export function ensureSyncSchema(
@@ -69,6 +71,9 @@ export function ensureSyncSchema(
     }
     if (!colNames.has('deleted_at')) {
       db.exec(`ALTER TABLE ${tbl} ADD COLUMN deleted_at TEXT`);
+    }
+    if (tbl === 'tasks' && !colNames.has('template_sync_id')) {
+      db.exec(`ALTER TABLE tasks ADD COLUMN template_sync_id TEXT`);
     }
   }
 
@@ -101,6 +106,7 @@ export function ensureSyncSchema(
 
   const genericBackfill: Array<{ table: string; tsCol: string }> = [
     { table: 'tasks', tsCol: 'created_at' },
+    { table: 'weekly_template_slots', tsCol: 'created_at' },
     { table: 'relapses', tsCol: 'occurred_at' },
     { table: 'urge_logs', tsCol: 'occurred_at' },
     { table: 'transactions', tsCol: 'timestamp' },
@@ -181,6 +187,7 @@ export interface SyncSnapshotPayload {
   settingsUpdatedAt: string;
   settings: Record<string, string>;
   tasks: any[];
+  weeklyTemplateSlots?: any[];
   habits: any[];
   habitLogs: any[];
   relapses: any[];
@@ -241,6 +248,7 @@ export function buildSyncSnapshot(db: SqliteDatabase): SyncSnapshotPayload {
     settingsUpdatedAt: sMap.get('settings_updated_at') || '',
     settings: settingsOut,
     tasks: db.prepare('SELECT * FROM tasks').all(),
+    weeklyTemplateSlots: db.prepare('SELECT * FROM weekly_template_slots').all(),
     habits: habitRows,
     habitLogs,
     relapses,
@@ -433,11 +441,11 @@ export function mergeSyncSnapshot(db: SqliteDatabase, remote: SyncSnapshotPayloa
     // 4. Merge Tasks (Strict-mode aware: remote DONE with completed_at beats offline auto-FAILED)
     const getTaskBySid = db.prepare('SELECT * FROM tasks WHERE sync_id = ?');
     const insTask = db.prepare(
-      `INSERT INTO tasks (sync_id, updated_at, deleted_at, title, date, start_time, end_time, status, strict_locked, category, notes, completed_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO tasks (sync_id, updated_at, deleted_at, title, date, start_time, end_time, status, strict_locked, category, notes, completed_at, template_sync_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     const updTask = db.prepare(
-      `UPDATE tasks SET updated_at = ?, deleted_at = ?, title = ?, date = ?, start_time = ?, end_time = ?, status = ?, strict_locked = ?, category = ?, notes = ?, completed_at = ?
+      `UPDATE tasks SET updated_at = ?, deleted_at = ?, title = ?, date = ?, start_time = ?, end_time = ?, status = ?, strict_locked = ?, category = ?, notes = ?, completed_at = ?, template_sync_id = ?
        WHERE id = ?`
     );
 
@@ -460,6 +468,7 @@ export function mergeSyncSnapshot(db: SqliteDatabase, remote: SyncSnapshotPayloa
           sStr(r.category, 'ФОКУС'),
           sStr(r.notes),
           r.completed_at ?? null,
+          r.template_sync_id ? String(r.template_sync_id) : null,
           sStr(r.created_at, rUpd)
         );
         changed++;
@@ -495,6 +504,7 @@ export function mergeSyncSnapshot(db: SqliteDatabase, remote: SyncSnapshotPayloa
             sStr(r.category, 'ФОКУС'),
             sStr(r.notes),
             r.completed_at ?? null,
+            r.template_sync_id ? String(r.template_sync_id) : loc.template_sync_id ?? null,
             loc.id
           );
           changed++;
@@ -796,6 +806,57 @@ export function mergeSyncSnapshot(db: SqliteDatabase, remote: SyncSnapshotPayloa
           sStr(r.sleep_quality, 'Норма'),
           sStr(r.factors_json, '[]'),
           sStr(r.note),
+          loc.id
+        );
+        changed++;
+      }
+    }
+
+    // 12. Merge Weekly Template Slots
+    const getTplBySid = db.prepare('SELECT * FROM weekly_template_slots WHERE sync_id = ?');
+    const insTpl = db.prepare(
+      `INSERT INTO weekly_template_slots (sync_id, updated_at, deleted_at, day_of_week, title, start_time, end_time, category, notes, strict_locked, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updTpl = db.prepare(
+      `UPDATE weekly_template_slots
+       SET updated_at = ?, deleted_at = ?, day_of_week = ?, title = ?, start_time = ?, end_time = ?, category = ?, notes = ?, strict_locked = ?, active = ?
+       WHERE id = ?`
+    );
+
+    for (const r of asArr(remote.weeklyTemplateSlots)) {
+      if (!r?.sync_id || typeof r.title !== 'string') continue;
+      const dow = Math.max(0, Math.min(6, Math.round(sNum(r.day_of_week, 0))));
+      const rUpd = sStr(r.updated_at, sStr(r.created_at, nowFallback));
+      const loc = getTplBySid.get(String(r.sync_id)) as any;
+      if (!loc) {
+        insTpl.run(
+          String(r.sync_id),
+          rUpd,
+          r.deleted_at ?? null,
+          dow,
+          r.title,
+          sStr(r.start_time, '09:00'),
+          sStr(r.end_time, '10:00'),
+          sStr(r.category, 'ФОКУС'),
+          sStr(r.notes),
+          r.strict_locked === 0 ? 0 : 1,
+          r.active === 0 ? 0 : 1,
+          sStr(r.created_at, rUpd)
+        );
+        changed++;
+      } else if (shouldWin(rUpd, loc.updated_at)) {
+        updTpl.run(
+          rUpd,
+          r.deleted_at ?? null,
+          dow,
+          r.title,
+          sStr(r.start_time, loc.start_time),
+          sStr(r.end_time, loc.end_time),
+          sStr(r.category, 'ФОКУС'),
+          sStr(r.notes),
+          r.strict_locked === 0 ? 0 : 1,
+          r.active === 0 ? 0 : 1,
           loc.id
         );
         changed++;

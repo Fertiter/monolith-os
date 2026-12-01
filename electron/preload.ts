@@ -13,6 +13,20 @@ const api: MonolithApi = {
   updateTask: (id, patch) => ipcRenderer.invoke('tasks:update', id, patch),
   deleteTask: (id) => ipcRenderer.invoke('tasks:delete', id),
   tickStrictMode: () => ipcRenderer.invoke('tasks:tickStrict'),
+  getWeeklyTemplate: () => ipcRenderer.invoke('schedule:tplList'),
+  createWeeklyTemplateSlots: (input) => ipcRenderer.invoke('schedule:tplCreate', input),
+  updateWeeklyTemplateSlot: (id, patch) => ipcRenderer.invoke('schedule:tplUpdate', id, patch),
+  deleteWeeklyTemplateSlot: (id) => ipcRenderer.invoke('schedule:tplDelete', id),
+  duplicateWeeklyTemplateDay: (sourceDay, targetDays, overwrite) =>
+    ipcRenderer.invoke('schedule:tplDupDay', sourceDay, targetDays, overwrite),
+  importWeekToTemplate: (anchorDate, overwrite) =>
+    ipcRenderer.invoke('schedule:tplImportWeek', anchorDate, overwrite),
+  applyWeeklyTemplateToRange: (startDate, daysCount, overwriteExisting) =>
+    ipcRenderer.invoke('schedule:tplApply', startDate, daysCount, overwriteExisting),
+  duplicateScheduleWeek: (sourceAnchorDate, targetAnchorDate, overwrite) =>
+    ipcRenderer.invoke('schedule:dupWeek', sourceAnchorDate, targetAnchorDate, overwrite),
+  duplicateScheduleDay: (sourceDate, targetDate, overwrite) =>
+    ipcRenderer.invoke('schedule:dupDay', sourceDate, targetDate, overwrite),
 
   getHabits: (date) => ipcRenderer.invoke('habits:list', date),
   createHabit: (input) => ipcRenderer.invoke('habits:create', input),

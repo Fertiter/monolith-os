@@ -12,6 +12,23 @@ export interface Task {
   notes: string;
   completed_at: string | null;
   created_at: string;
+  template_sync_id?: string | null;
+  sync_id?: string;
+  updated_at?: string;
+  deleted_at?: string | null;
+}
+
+export interface WeeklyTemplateSlot {
+  id: number;
+  day_of_week: number; // 0 = ПН .. 6 = ВС
+  title: string;
+  start_time: string; // HH:MM
+  end_time: string; // HH:MM
+  category: string;
+  notes: string;
+  strict_locked: number; // 0 | 1
+  active: number; // 0 | 1
+  created_at: string;
   sync_id?: string;
   updated_at?: string;
   deleted_at?: string | null;
@@ -329,6 +346,7 @@ export interface AppSettings {
   day_end_hour: number;
   ui_theme: UiTheme;
   ui_compact: boolean;
+  auto_apply_weekly_template: boolean;
   sync_device_id: string;
   sync_role: 'PC' | 'ANDROID';
   sync_tg_bot_token: string;
@@ -574,6 +592,55 @@ export interface MonolithApi {
     factors: string[];
     note?: string;
   }) => Promise<DailyCheckin>;
+
+  getWeeklyTemplate: () => Promise<WeeklyTemplateSlot[]>;
+  createWeeklyTemplateSlots: (input: {
+    days_of_week: number[];
+    title: string;
+    start_time: string;
+    end_time: string;
+    category: string;
+    notes?: string;
+    strict_locked?: boolean;
+  }) => Promise<WeeklyTemplateSlot[]>;
+  updateWeeklyTemplateSlot: (
+    id: number,
+    patch: Partial<{
+      day_of_week: number;
+      title: string;
+      start_time: string;
+      end_time: string;
+      category: string;
+      notes: string;
+      active: boolean;
+      strict_locked: boolean;
+    }>
+  ) => Promise<WeeklyTemplateSlot>;
+  deleteWeeklyTemplateSlot: (id: number) => Promise<void>;
+  duplicateWeeklyTemplateDay: (
+    sourceDay: number,
+    targetDays: number[],
+    overwrite?: boolean
+  ) => Promise<WeeklyTemplateSlot[]>;
+  importWeekToTemplate: (
+    anchorDate: string,
+    overwrite?: boolean
+  ) => Promise<WeeklyTemplateSlot[]>;
+  applyWeeklyTemplateToRange: (
+    startDate: string,
+    daysCount?: number,
+    overwriteExisting?: boolean
+  ) => Promise<{ createdCount: number }>;
+  duplicateScheduleWeek: (
+    sourceAnchorDate: string,
+    targetAnchorDate: string,
+    overwrite?: boolean
+  ) => Promise<{ createdCount: number }>;
+  duplicateScheduleDay: (
+    sourceDate: string,
+    targetDate: string,
+    overwrite?: boolean
+  ) => Promise<{ createdCount: number }>;
 
   syncDiscoverChannels: (botToken: string) => Promise<{
     ok: boolean;

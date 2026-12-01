@@ -103,3 +103,13 @@ export const MONTHS_RU_FULL = [
 ];
 
 export const DAYS_MON_SUN = ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
+
+export function getMonDow(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return (dt.getDay() + 6) % 7;
+}
+
+export function getMondayOfWeekStr(dateStr: string): string {
+  return addDaysStr(dateStr, -getMonDow(dateStr));
+}

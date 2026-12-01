@@ -16,6 +16,7 @@ import type {
   Transaction,
   TransactionType,
   UiTheme,
+  WeeklyTemplateSlot,
 } from '../types';
 import { DEFAULT_SETTINGS, type SqliteDatabase } from './seed';
 import { SYNCABLE_SETTING_KEYS, newSyncId } from './syncSchema';
@@ -177,7 +178,7 @@ export function deleteTask(db: SqliteDatabase, id: number): void {
     .get(id) as Task | undefined;
   if (!existing) return;
   const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
-  if (existing.status === 'FAILED' && (existing.strict_locked === 1 || strictGlobal)) {
+  if (existing.status === 'FAILED' && strictGlobal && existing.strict_locked === 1) {
     throw new Error('STRICT MODE: Нельзя удалить проваленный (FAILED) слот.');
   }
   const nowIso = new Date().toISOString();
@@ -612,6 +613,7 @@ export function getSettings(db: SqliteDatabase): AppSettings {
     strict_mode: map.get('strict_mode') !== 'false',
     notifications_enabled: map.get('notifications_enabled') !== 'false',
     minimize_to_tray: map.get('minimize_to_tray') !== 'false',
+    auto_apply_weekly_template: map.get('auto_apply_weekly_template') !== 'false',
     day_start_hour: parseNum(map.get('day_start_hour'), 5),
     day_end_hour: parseNum(map.get('day_end_hour'), 23),
     ui_theme: (
@@ -715,6 +717,9 @@ export function buildDatabaseExportPayload(db: SqliteDatabase) {
       .prepare('SELECT * FROM savings_operations WHERE deleted_at IS NULL')
       .all(),
     daily_checkins: db.prepare('SELECT * FROM daily_checkins WHERE deleted_at IS NULL').all(),
+    weekly_template_slots: db
+      .prepare('SELECT * FROM weekly_template_slots WHERE deleted_at IS NULL')
+      .all(),
     ai_audits: db.prepare('SELECT * FROM ai_audits WHERE deleted_at IS NULL').all(),
   };
 }
@@ -1052,4 +1057,727 @@ export function upsertDailyCheckin(
     );
   const created = db.prepare('SELECT * FROM daily_checkins WHERE id = ?').get(res.lastInsertRowid);
   return parseCheckinRow(created);
+}
+
+// ── Weekly Template & Schedule Duplication ───────────────────────────────────
+
+export function getMonDow(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return (dt.getDay() + 6) % 7; // 0 = ПН .. 6 = ВС
+}
+
+export function getMondayOfWeek(dateStr: string): string {
+  return addDays(dateStr, -getMonDow(dateStr));
+}
+
+function assertValidSlotWindow(title: string, start: string, end: string): string {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) throw new Error('Укажите название слота.');
+  if (!/^\d{2}:\d{2}$/.test(start || '') || !/^\d{2}:\d{2}$/.test(end || '')) {
+    throw new Error('Некорректный формат времени (ожидается HH:MM).');
+  }
+  if (parseMin(end) <= parseMin(start)) {
+    throw new Error('Время окончания должно быть позже времени начала.');
+  }
+  return cleanTitle;
+}
+
+function assertIsoDate(dateStr: string): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) {
+    throw new Error('Некорректный формат даты (ожидается YYYY-MM-DD).');
+  }
+}
+
+export function materializeWeeklyTemplateRange(
+  db: SqliteDatabase,
+  startDate: string,
+  daysCount = 7,
+  options?: { respectDeleted?: boolean; overwriteExisting?: boolean }
+): { createdCount: number } {
+  assertIsoDate(startDate);
+  const respectDeleted = options?.respectDeleted !== false;
+  const overwriteExisting = options?.overwriteExisting === true;
+
+  const templates = db
+    .prepare(
+      'SELECT * FROM weekly_template_slots WHERE deleted_at IS NULL AND active = 1 ORDER BY day_of_week ASC, start_time ASC'
+    )
+    .all() as WeeklyTemplateSlot[];
+  if (templates.length === 0) return { createdCount: 0 };
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
+
+  const byDow = new Map<number, WeeklyTemplateSlot[]>();
+  for (const tpl of templates) {
+    const arr = byDow.get(tpl.day_of_week) ?? [];
+    arr.push(tpl);
+    byDow.set(tpl.day_of_week, arr);
+  }
+
+  const getBySyncId = db.prepare('SELECT * FROM tasks WHERE sync_id = ?');
+  const getDupOnDay = db.prepare(
+    `SELECT id FROM tasks
+     WHERE date = ? AND deleted_at IS NULL AND start_time = ? AND end_time = ? AND lower(trim(title)) = lower(trim(?))
+     LIMIT 1`
+  );
+  const insTask = db.prepare(
+    `INSERT INTO tasks (sync_id, updated_at, deleted_at, title, date, start_time, end_time, status, strict_locked, category, notes, completed_at, template_sync_id, created_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+  );
+  const updExistingTask = db.prepare(
+    `UPDATE tasks
+     SET updated_at = ?, deleted_at = NULL, title = ?, start_time = ?, end_time = ?, status = ?, strict_locked = ?, category = ?, notes = ?, template_sync_id = ?
+     WHERE id = ?`
+  );
+
+  let createdCount = 0;
+  const safeDays = Math.max(1, Math.min(31, Math.round(daysCount)));
+
+  for (let i = 0; i < safeDays; i++) {
+    const curDate = addDays(startDate, i);
+    // Strict-mode safety: never backfill past dates into tasks.
+    if (curDate < todayStr) continue;
+
+    const dow = getMonDow(curDate);
+    const dayTemplates = byDow.get(dow);
+    if (!dayTemplates || dayTemplates.length === 0) continue;
+
+    for (const tpl of dayTemplates) {
+      const startMin = parseMin(tpl.start_time);
+      const endMin = parseMin(tpl.end_time);
+      if (curDate === todayStr && nowMin >= endMin) continue;
+
+      const detSyncId = `tpl::${tpl.sync_id}::${curDate}`;
+      const existing = getBySyncId.get(detSyncId) as Task | undefined;
+      const nextStatus: TaskStatus =
+        curDate === todayStr && nowMin >= startMin && nowMin < endMin ? 'ACTIVE' : 'PENDING';
+      const nextStrict = strictGlobal && tpl.strict_locked === 1 ? 1 : 0;
+
+      if (existing) {
+        if (existing.deleted_at !== null) {
+          if (respectDeleted) continue;
+          if (overwriteExisting) {
+            updExistingTask.run(
+              nowIso,
+              tpl.title,
+              tpl.start_time,
+              tpl.end_time,
+              nextStatus,
+              nextStrict,
+              tpl.category,
+              tpl.notes || '',
+              tpl.sync_id,
+              existing.id
+            );
+            createdCount++;
+          }
+          continue;
+        }
+
+        if (
+          overwriteExisting &&
+          (existing.status === 'PENDING' || existing.status === 'ACTIVE')
+        ) {
+          updExistingTask.run(
+            nowIso,
+            tpl.title,
+            tpl.start_time,
+            tpl.end_time,
+            nextStatus,
+            nextStrict,
+            tpl.category,
+            tpl.notes || '',
+            tpl.sync_id,
+            existing.id
+          );
+          createdCount++;
+        }
+        continue;
+      }
+
+      const dup = getDupOnDay.get(curDate, tpl.start_time, tpl.end_time, tpl.title) as
+        | { id: number }
+        | undefined;
+      if (dup) continue;
+
+      insTask.run(
+        detSyncId,
+        nowIso,
+        tpl.title,
+        curDate,
+        tpl.start_time,
+        tpl.end_time,
+        nextStatus,
+        nextStrict,
+        tpl.category,
+        tpl.notes || '',
+        tpl.sync_id,
+        nowIso
+      );
+      createdCount++;
+    }
+  }
+
+  return { createdCount };
+}
+
+export function getWeeklyTemplate(db: SqliteDatabase): WeeklyTemplateSlot[] {
+  return db
+    .prepare(
+      'SELECT * FROM weekly_template_slots WHERE deleted_at IS NULL ORDER BY day_of_week ASC, start_time ASC'
+    )
+    .all() as WeeklyTemplateSlot[];
+}
+
+export function createWeeklyTemplateSlots(
+  db: SqliteDatabase,
+  input: {
+    days_of_week: number[];
+    title: string;
+    start_time: string;
+    end_time: string;
+    category: string;
+    notes?: string;
+    strict_locked?: boolean;
+  }
+): WeeklyTemplateSlot[] {
+  const cleanTitle = assertValidSlotWindow(input.title, input.start_time, input.end_time);
+  const days = Array.from(
+    new Set(
+      (Array.isArray(input.days_of_week) ? input.days_of_week : [])
+        .map((d) => Math.round(Number(d)))
+        .filter((d) => d >= 0 && d <= 6)
+    )
+  ).sort((a, b) => a - b);
+
+  if (days.length === 0) {
+    throw new Error('Выберите хотя бы один день недели.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const category = String(input.category || 'ФОКУС').trim() || 'ФОКУС';
+  const notes = String(input.notes || '').trim();
+  const strictLocked = input.strict_locked === false ? 0 : 1;
+
+  const ins = db.prepare(
+    `INSERT INTO weekly_template_slots
+     (sync_id, updated_at, deleted_at, day_of_week, title, start_time, end_time, category, notes, strict_locked, active, created_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+  );
+
+  const created: WeeklyTemplateSlot[] = [];
+  for (const dow of days) {
+    const syncId = newSyncId();
+    const res = ins.run(
+      syncId,
+      nowIso,
+      dow,
+      cleanTitle,
+      input.start_time,
+      input.end_time,
+      category,
+      notes,
+      strictLocked,
+      nowIso
+    );
+    created.push(
+      db
+        .prepare('SELECT * FROM weekly_template_slots WHERE id = ?')
+        .get(res.lastInsertRowid) as WeeklyTemplateSlot
+    );
+  }
+
+  if (getSettingValue(db, 'auto_apply_weekly_template', 'true') === 'true') {
+    materializeWeeklyTemplateRange(db, fmtDate(new Date()), 7);
+  }
+
+  return created;
+}
+
+export function updateWeeklyTemplateSlot(
+  db: SqliteDatabase,
+  id: number,
+  patch: Partial<{
+    day_of_week: number;
+    title: string;
+    start_time: string;
+    end_time: string;
+    category: string;
+    notes: string;
+    active: boolean;
+    strict_locked: boolean;
+  }>
+): WeeklyTemplateSlot {
+  const existing = db
+    .prepare('SELECT * FROM weekly_template_slots WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as WeeklyTemplateSlot | undefined;
+  if (!existing) throw new Error('Слот шаблона не найден.');
+
+  const nextDow =
+    patch.day_of_week !== undefined
+      ? Math.max(0, Math.min(6, Math.round(Number(patch.day_of_week))))
+      : existing.day_of_week;
+  const nextTitle = assertValidSlotWindow(
+    patch.title ?? existing.title,
+    patch.start_time ?? existing.start_time,
+    patch.end_time ?? existing.end_time
+  );
+  const nextStart = patch.start_time ?? existing.start_time;
+  const nextEnd = patch.end_time ?? existing.end_time;
+  const nextCategory =
+    patch.category !== undefined ? String(patch.category).trim() || existing.category : existing.category;
+  const nextNotes = patch.notes !== undefined ? String(patch.notes) : existing.notes;
+  const nextActive = patch.active !== undefined ? (patch.active ? 1 : 0) : existing.active;
+  const nextStrict =
+    patch.strict_locked !== undefined
+      ? patch.strict_locked
+        ? 1
+        : 0
+      : existing.strict_locked;
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const curHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  db.prepare(
+    `UPDATE weekly_template_slots
+     SET updated_at = ?, day_of_week = ?, title = ?, start_time = ?, end_time = ?, category = ?, notes = ?, strict_locked = ?, active = ?
+     WHERE id = ?`
+  ).run(
+    nowIso,
+    nextDow,
+    nextTitle,
+    nextStart,
+    nextEnd,
+    nextCategory,
+    nextNotes,
+    nextStrict,
+    nextActive,
+    id
+  );
+
+  // Propagate template edits safely to future/today unresolved PENDING/ACTIVE tasks only.
+  if (nextActive === 0 || nextDow !== existing.day_of_week) {
+    db.prepare(
+      `UPDATE tasks
+       SET deleted_at = ?, updated_at = ?
+       WHERE template_sync_id = ? AND deleted_at IS NULL AND status = 'PENDING'
+         AND (date > ? OR (date = ? AND start_time > ?))`
+    ).run(nowIso, nowIso, existing.sync_id, todayStr, todayStr, curHHMM);
+  } else {
+    const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
+    db.prepare(
+      `UPDATE tasks
+       SET title = ?, start_time = ?, end_time = ?, category = ?, notes = ?, strict_locked = ?, updated_at = ?
+       WHERE template_sync_id = ? AND deleted_at IS NULL AND status IN ('PENDING', 'ACTIVE') AND date >= ?`
+    ).run(
+      nextTitle,
+      nextStart,
+      nextEnd,
+      nextCategory,
+      nextNotes,
+      strictGlobal && nextStrict === 1 ? 1 : 0,
+      nowIso,
+      existing.sync_id,
+      todayStr
+    );
+  }
+
+  if (nextActive === 1 && getSettingValue(db, 'auto_apply_weekly_template', 'true') === 'true') {
+    materializeWeeklyTemplateRange(db, todayStr, 7);
+  }
+
+  return db
+    .prepare('SELECT * FROM weekly_template_slots WHERE id = ?')
+    .get(id) as WeeklyTemplateSlot;
+}
+
+export function deleteWeeklyTemplateSlot(db: SqliteDatabase, id: number): void {
+  const existing = db
+    .prepare('SELECT * FROM weekly_template_slots WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as WeeklyTemplateSlot | undefined;
+  if (!existing) return;
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const curHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  db.prepare('UPDATE weekly_template_slots SET deleted_at = ?, updated_at = ? WHERE id = ?').run(
+    nowIso,
+    nowIso,
+    id
+  );
+
+  // Remove unstarted future PENDING instances; preserve DONE, FAILED and ACTIVE history.
+  db.prepare(
+    `UPDATE tasks
+     SET deleted_at = ?, updated_at = ?
+     WHERE template_sync_id = ? AND deleted_at IS NULL AND status = 'PENDING'
+       AND (date > ? OR (date = ? AND start_time > ?))`
+  ).run(nowIso, nowIso, existing.sync_id, todayStr, todayStr, curHHMM);
+}
+
+export function duplicateWeeklyTemplateDay(
+  db: SqliteDatabase,
+  sourceDay: number,
+  targetDays: number[],
+  overwrite = false
+): WeeklyTemplateSlot[] {
+  const srcDow = Math.max(0, Math.min(6, Math.round(Number(sourceDay))));
+  const targets = Array.from(
+    new Set(
+      (Array.isArray(targetDays) ? targetDays : [])
+        .map((d) => Math.round(Number(d)))
+        .filter((d) => d >= 0 && d <= 6 && d !== srcDow)
+    )
+  ).sort((a, b) => a - b);
+
+  if (targets.length === 0) {
+    throw new Error('Выберите хотя бы один целевой день недели, отличный от исходного.');
+  }
+
+  const srcSlots = db
+    .prepare(
+      'SELECT * FROM weekly_template_slots WHERE deleted_at IS NULL AND day_of_week = ? ORDER BY start_time ASC'
+    )
+    .all(srcDow) as WeeklyTemplateSlot[];
+  if (srcSlots.length === 0) {
+    throw new Error('В выбранном дне шаблона нет слотов для дублирования.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const curHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  const ins = db.prepare(
+    `INSERT INTO weekly_template_slots
+     (sync_id, updated_at, deleted_at, day_of_week, title, start_time, end_time, category, notes, strict_locked, active, created_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const created: WeeklyTemplateSlot[] = [];
+  for (const td of targets) {
+    if (overwrite) {
+      const toRemove = db
+        .prepare(
+          'SELECT sync_id FROM weekly_template_slots WHERE deleted_at IS NULL AND day_of_week = ?'
+        )
+        .all(td) as Array<{ sync_id: string }>;
+      db.prepare(
+        'UPDATE weekly_template_slots SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND day_of_week = ?'
+      ).run(nowIso, nowIso, td);
+      for (const rem of toRemove) {
+        db.prepare(
+          `UPDATE tasks
+           SET deleted_at = ?, updated_at = ?
+           WHERE template_sync_id = ? AND deleted_at IS NULL AND status = 'PENDING'
+             AND (date > ? OR (date = ? AND start_time > ?))`
+        ).run(nowIso, nowIso, rem.sync_id, todayStr, todayStr, curHHMM);
+      }
+    }
+
+    const existingOnTarget = db
+      .prepare(
+        'SELECT start_time, end_time, title FROM weekly_template_slots WHERE deleted_at IS NULL AND day_of_week = ?'
+      )
+      .all(td) as Array<{ start_time: string; end_time: string; title: string }>;
+    const existingKeys = new Set(
+      existingOnTarget.map((s) => `${s.start_time}|${s.end_time}|${s.title.trim().toLowerCase()}`)
+    );
+
+    for (const s of srcSlots) {
+      const key = `${s.start_time}|${s.end_time}|${s.title.trim().toLowerCase()}`;
+      if (!overwrite && existingKeys.has(key)) continue;
+      existingKeys.add(key);
+
+      const syncId = newSyncId();
+      const res = ins.run(
+        syncId,
+        nowIso,
+        td,
+        s.title,
+        s.start_time,
+        s.end_time,
+        s.category,
+        s.notes || '',
+        s.strict_locked,
+        s.active,
+        nowIso
+      );
+      created.push(
+        db
+          .prepare('SELECT * FROM weekly_template_slots WHERE id = ?')
+          .get(res.lastInsertRowid) as WeeklyTemplateSlot
+      );
+    }
+  }
+
+  if (getSettingValue(db, 'auto_apply_weekly_template', 'true') === 'true') {
+    materializeWeeklyTemplateRange(db, todayStr, 7);
+  }
+
+  return created;
+}
+
+export function importWeekToTemplate(
+  db: SqliteDatabase,
+  anchorDate: string,
+  overwrite = false
+): WeeklyTemplateSlot[] {
+  assertIsoDate(anchorDate);
+  const monday = getMondayOfWeek(anchorDate);
+  const sunday = addDays(monday, 6);
+
+  const weekTasks = db
+    .prepare(
+      'SELECT * FROM tasks WHERE deleted_at IS NULL AND date >= ? AND date <= ? ORDER BY date ASC, start_time ASC'
+    )
+    .all(monday, sunday) as Task[];
+  if (weekTasks.length === 0) {
+    throw new Error('На выбранной неделе нет слотов для переноса в постоянный шаблон.');
+  }
+
+  const nowIso = new Date().toISOString();
+  if (overwrite) {
+    db.prepare(
+      'UPDATE weekly_template_slots SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL'
+    ).run(nowIso, nowIso);
+  }
+
+  const existing = db
+    .prepare(
+      'SELECT day_of_week, start_time, end_time, title FROM weekly_template_slots WHERE deleted_at IS NULL'
+    )
+    .all() as Array<{ day_of_week: number; start_time: string; end_time: string; title: string }>;
+  const seen = new Set(
+    existing.map((e) => `${e.day_of_week}|${e.start_time}|${e.end_time}|${e.title.trim().toLowerCase()}`)
+  );
+
+  const ins = db.prepare(
+    `INSERT INTO weekly_template_slots
+     (sync_id, updated_at, deleted_at, day_of_week, title, start_time, end_time, category, notes, strict_locked, active, created_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+  );
+
+  const created: WeeklyTemplateSlot[] = [];
+  for (const t of weekTasks) {
+    const dow = getMonDow(t.date);
+    const key = `${dow}|${t.start_time}|${t.end_time}|${t.title.trim().toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const res = ins.run(
+      newSyncId(),
+      nowIso,
+      dow,
+      t.title,
+      t.start_time,
+      t.end_time,
+      t.category || 'ФОКУС',
+      t.notes || '',
+      t.strict_locked === 0 ? 0 : 1,
+      nowIso
+    );
+    created.push(
+      db
+        .prepare('SELECT * FROM weekly_template_slots WHERE id = ?')
+        .get(res.lastInsertRowid) as WeeklyTemplateSlot
+    );
+  }
+
+  return created;
+}
+
+export function applyWeeklyTemplateToRange(
+  db: SqliteDatabase,
+  startDate: string,
+  daysCount = 7,
+  overwriteExisting = false
+): { createdCount: number } {
+  return materializeWeeklyTemplateRange(db, startDate, daysCount, {
+    respectDeleted: !overwriteExisting,
+    overwriteExisting,
+  });
+}
+
+function copyDayTasksInternal(
+  db: SqliteDatabase,
+  sourceTasks: Task[],
+  targetDate: string,
+  overwrite: boolean,
+  todayStr: string,
+  nowMin: number,
+  nowIso: string,
+  strictGlobal: boolean
+): number {
+  if (targetDate < todayStr && strictGlobal) {
+    return 0;
+  }
+
+  if (overwrite) {
+    db.prepare(
+      `UPDATE tasks
+       SET deleted_at = ?, updated_at = ?
+       WHERE date = ? AND deleted_at IS NULL AND status IN ('PENDING', 'ACTIVE')`
+    ).run(nowIso, nowIso, targetDate);
+  }
+
+  const targetExisting = db
+    .prepare(
+      'SELECT start_time, end_time, title FROM tasks WHERE date = ? AND deleted_at IS NULL'
+    )
+    .all(targetDate) as Array<{ start_time: string; end_time: string; title: string }>;
+  const existingKeys = new Set(
+    targetExisting.map((t) => `${t.start_time}|${t.end_time}|${t.title.trim().toLowerCase()}`)
+  );
+
+  const ins = db.prepare(
+    `INSERT INTO tasks (sync_id, updated_at, deleted_at, title, date, start_time, end_time, status, strict_locked, category, notes, completed_at, template_sync_id, created_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`
+  );
+
+  let createdCount = 0;
+  for (const s of sourceTasks) {
+    const startMin = parseMin(s.start_time);
+    const endMin = parseMin(s.end_time);
+    if (targetDate === todayStr && strictGlobal && nowMin >= endMin) continue;
+
+    const key = `${s.start_time}|${s.end_time}|${s.title.trim().toLowerCase()}`;
+    if (!overwrite && existingKeys.has(key)) continue;
+    existingKeys.add(key);
+
+    const status: TaskStatus =
+      targetDate === todayStr && nowMin >= startMin && nowMin < endMin ? 'ACTIVE' : 'PENDING';
+    const strictFlag = strictGlobal && s.strict_locked === 1 ? 1 : 0;
+
+    ins.run(
+      newSyncId(),
+      nowIso,
+      s.title,
+      targetDate,
+      s.start_time,
+      s.end_time,
+      status,
+      strictFlag,
+      s.category || 'ФОКУС',
+      s.notes || '',
+      nowIso
+    );
+    createdCount++;
+  }
+  return createdCount;
+}
+
+export function duplicateScheduleDay(
+  db: SqliteDatabase,
+  sourceDate: string,
+  targetDate: string,
+  overwrite = false
+): { createdCount: number } {
+  assertIsoDate(sourceDate);
+  assertIsoDate(targetDate);
+  if (sourceDate === targetDate) {
+    throw new Error('Выберите целевую дату, отличную от исходной.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
+
+  if (targetDate < todayStr && strictGlobal) {
+    throw new Error('STRICT MODE: Нельзя дублировать расписание в прошедшую дату.');
+  }
+
+  const sourceTasks = db
+    .prepare('SELECT * FROM tasks WHERE date = ? AND deleted_at IS NULL ORDER BY start_time ASC')
+    .all(sourceDate) as Task[];
+  if (sourceTasks.length === 0) {
+    throw new Error('В исходном дне нет слотов для дублирования.');
+  }
+
+  const createdCount = copyDayTasksInternal(
+    db,
+    sourceTasks,
+    targetDate,
+    overwrite,
+    todayStr,
+    nowMin,
+    nowIso,
+    strictGlobal
+  );
+  return { createdCount };
+}
+
+export function duplicateScheduleWeek(
+  db: SqliteDatabase,
+  sourceAnchorDate: string,
+  targetAnchorDate: string,
+  overwrite = false
+): { createdCount: number } {
+  assertIsoDate(sourceAnchorDate);
+  assertIsoDate(targetAnchorDate);
+
+  const srcMon = getMondayOfWeek(sourceAnchorDate);
+  const tgtMon = getMondayOfWeek(targetAnchorDate);
+  if (srcMon === tgtMon) {
+    throw new Error('Выберите целевую неделю, отличную от исходной.');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayStr = fmtDate(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
+
+  const tgtSun = addDays(tgtMon, 6);
+  if (tgtSun < todayStr && strictGlobal) {
+    throw new Error('STRICT MODE: Нельзя дублировать расписание полностью в прошедшую неделю.');
+  }
+
+  const srcSun = addDays(srcMon, 6);
+  const allSrcTasks = db
+    .prepare(
+      'SELECT * FROM tasks WHERE deleted_at IS NULL AND date >= ? AND date <= ? ORDER BY date ASC, start_time ASC'
+    )
+    .all(srcMon, srcSun) as Task[];
+  if (allSrcTasks.length === 0) {
+    throw new Error('На исходной неделе нет слотов для дублирования.');
+  }
+
+  const byOffset = new Map<number, Task[]>();
+  for (const t of allSrcTasks) {
+    const offset = getMonDow(t.date);
+    const list = byOffset.get(offset) ?? [];
+    list.push(t);
+    byOffset.set(offset, list);
+  }
+
+  let createdCount = 0;
+  for (let offset = 0; offset < 7; offset++) {
+    const dayTasks = byOffset.get(offset);
+    if (!dayTasks || dayTasks.length === 0) continue;
+    const tgtDate = addDays(tgtMon, offset);
+    createdCount += copyDayTasksInternal(
+      db,
+      dayTasks,
+      tgtDate,
+      overwrite,
+      todayStr,
+      nowMin,
+      nowIso,
+      strictGlobal
+    );
+  }
+
+  return { createdCount };
 }

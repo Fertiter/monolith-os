@@ -18,6 +18,7 @@ import type {
   Task,
   Transaction,
   VulnerabilityMatrix,
+  WeeklyTemplateSlot,
   WorkloadMode,
 } from './types';
 import { addDaysStr, getTodayStr, pad2 } from './utils/dates';
@@ -92,6 +93,7 @@ export function App() {
   const [todayTasks, setTodayTasks] = useState<Task[]>([]);
   const [scheduleTasks, setScheduleTasks] = useState<Task[]>([]);
   const [scheduleWorkload, setScheduleWorkload] = useState<ScheduleWorkload | null>(null);
+  const [weeklyTemplate, setWeeklyTemplate] = useState<WeeklyTemplateSlot[]>([]);
   const [habits, setHabits] = useState<Habit[]>([]);
   const [relapses, setRelapses] = useState<Relapse[]>([]);
   const [vulnerability, setVulnerability] = useState<VulnerabilityMatrix>({
@@ -136,6 +138,7 @@ export function App() {
     strict_mode: true,
     notifications_enabled: true,
     minimize_to_tray: true,
+    auto_apply_weekly_template: true,
     day_start_hour: 5,
     day_end_hour: 23,
     ui_theme: 'obsidian',
@@ -194,6 +197,7 @@ export function App() {
         snap,
         cToday,
         cRecent,
+        wTpl,
       ] = await Promise.all([
         window.monolith.getRollingHeatmap(effectiveStart),
         window.monolith.getMonthlyTaskMatrix(matrixMonth),
@@ -211,6 +215,7 @@ export function App() {
         window.monolith.getBehavioralSnapshot(),
         window.monolith.getCheckinByDate(today),
         window.monolith.getRecentCheckins(30),
+        window.monolith.getWeeklyTemplate(),
       ]);
 
       if (seq !== loadSeqRef.current) return;
@@ -221,6 +226,7 @@ export function App() {
       setTodayTasks(tToday);
       setScheduleTasks(tSel);
       setScheduleWorkload(wl);
+      setWeeklyTemplate(wTpl);
       setHabits(hab);
       setRelapses(rel);
       setVulnerability(vuln);
@@ -662,6 +668,8 @@ export function App() {
                   workload={scheduleWorkload}
                   workloadMode={workloadMode}
                   onChangeWorkloadMode={setWorkloadMode}
+                  weeklyTemplate={weeklyTemplate}
+                  autoApplyWeeklyTemplate={settings.auto_apply_weekly_template}
                   nowMs={nowMs}
                   strictModeGlobal={settings.strict_mode}
                   onRefresh={loadAll}

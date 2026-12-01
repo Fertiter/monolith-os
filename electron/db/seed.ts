@@ -59,6 +59,7 @@ export function getDefaultSettings(): Record<string, string> {
     day_end_hour: '23',
     ui_theme: 'obsidian',
     ui_compact: 'false',
+    auto_apply_weekly_template: 'true',
     sync_device_id: '',
     sync_role: '',
     sync_tg_bot_token: '',
@@ -95,6 +96,7 @@ export function resetCleanDatabase(db: SqliteDatabase): void {
   db.exec('BEGIN TRANSACTION');
   try {
     db.exec(`
+      DELETE FROM weekly_template_slots;
       DELETE FROM daily_checkins;
       DELETE FROM urge_logs;
       DELETE FROM savings_operations;
@@ -211,6 +213,7 @@ export function seedDatabase(
   try {
     if (forceReset) {
       db.exec(`
+        DELETE FROM weekly_template_slots;
         DELETE FROM daily_checkins;
         DELETE FROM urge_logs;
         DELETE FROM savings_operations;
