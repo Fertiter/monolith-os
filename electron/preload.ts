@@ -12,6 +12,7 @@ const api: MonolithApi = {
   createTask: (input) => ipcRenderer.invoke('tasks:create', input),
   updateTask: (id, patch) => ipcRenderer.invoke('tasks:update', id, patch),
   deleteTask: (id) => ipcRenderer.invoke('tasks:delete', id),
+  clearTasksByDate: (date) => ipcRenderer.invoke('tasks:clearDate', date),
   tickStrictMode: () => ipcRenderer.invoke('tasks:tickStrict'),
   getWeeklyTemplate: () => ipcRenderer.invoke('schedule:tplList'),
   createWeeklyTemplateSlots: (input) => ipcRenderer.invoke('schedule:tplCreate', input),

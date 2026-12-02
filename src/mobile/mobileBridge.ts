@@ -15,6 +15,7 @@ import {
   applySuggestedSchedule,
   applyWeeklyTemplateToRange,
   buildDatabaseExportPayload,
+  clearTasksByDate,
   createDream,
   createHabit,
   createHabitsBatch,
@@ -570,6 +571,11 @@ export async function initializeMobileBridge(): Promise<MonolithApi> {
     deleteTask: async (id) => {
       deleteTask(db, id);
       scheduleDebouncedSync();
+    },
+    clearTasksByDate: async (date) => {
+      const res = clearTasksByDate(db, date);
+      if (res.deletedCount > 0) scheduleDebouncedSync();
+      return res;
     },
     tickStrictMode: async () => {
       const res = runStrictModeTick(db);

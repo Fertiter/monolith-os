@@ -174,15 +174,22 @@ export function updateTask(
 
 export function deleteTask(db: SqliteDatabase, id: number): void {
   const existing = db
-    .prepare('SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL')
-    .get(id) as Task | undefined;
+    .prepare('SELECT id FROM tasks WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as { id: number } | undefined;
   if (!existing) return;
-  const strictGlobal = getSettingValue(db, 'strict_mode', 'true') === 'true';
-  if (existing.status === 'FAILED' && strictGlobal && existing.strict_locked === 1) {
-    throw new Error('STRICT MODE: Нельзя удалить проваленный (FAILED) слот.');
-  }
   const nowIso = new Date().toISOString();
   db.prepare('UPDATE tasks SET deleted_at = ?, updated_at = ? WHERE id = ?').run(nowIso, nowIso, id);
+}
+
+export function clearTasksByDate(db: SqliteDatabase, date: string): { deletedCount: number } {
+  assertIsoDate(date);
+  const nowIso = new Date().toISOString();
+  const res = db
+    .prepare(
+      'UPDATE tasks SET deleted_at = ?, updated_at = ? WHERE date = ? AND deleted_at IS NULL'
+    )
+    .run(nowIso, nowIso, date);
+  return { deletedCount: Number(res.changes || 0) };
 }
 
 export function getHabits(db: SqliteDatabase, targetDate?: string): Habit[] {

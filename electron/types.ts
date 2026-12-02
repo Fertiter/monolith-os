@@ -481,6 +481,7 @@ export interface MonolithApi {
     }>
   ) => Promise<Task>;
   deleteTask: (id: number) => Promise<void>;
+  clearTasksByDate: (date: string) => Promise<{ deletedCount: number }>;
   tickStrictMode: () => Promise<{ changed: boolean }>;
 
   getHabits: (date?: string) => Promise<Habit[]>;

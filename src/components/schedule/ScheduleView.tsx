@@ -102,6 +102,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
   const [editStart, setEditStart] = useState('09:00');
   const [editEnd, setEditEnd] = useState('10:00');
   const [editCategory, setEditCategory] = useState('ФОКУС');
+  const [confirmClearDay, setConfirmClearDay] = useState(false);
 
   useEffect(() => {
     const now = new Date(nowMs);
@@ -113,9 +114,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
     setDupWeekTargetDate(addDaysStr(selectedDate, 7));
     setDupDayTargetDate(addDaysStr(selectedDate, 1));
     setEditingTaskId(null);
+    setConfirmClearDay(false);
     setErrorMsg('');
     setStatusMsg('');
   }, [selectedDate]);
+
+  useEffect(() => {
+    if (!confirmClearDay) return;
+    const t = window.setTimeout(() => setConfirmClearDay(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmClearDay]);
 
   const handleStartTimeChange = (nextStart: string) => {
     setStartTime(nextStart);
@@ -221,8 +229,31 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
       await window.monolith.deleteTask(task.id);
       if (editingTaskId === task.id) setEditingTaskId(null);
       await onRefresh();
+      setStatusMsg(`Удалена ячейка "${task.title}" (${task.start_time}–${task.end_time}).`);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Удаление заблокировано жестким режимом');
+      setErrorMsg(err?.message || 'Ошибка удаления ячейки');
+    }
+  };
+
+  const handleClearDay = async () => {
+    if (dupBusy) return;
+    if (!confirmClearDay) {
+      setConfirmClearDay(true);
+      return;
+    }
+    setConfirmClearDay(false);
+    setDupBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const res = await window.monolith.clearTasksByDate(selectedDate);
+      setEditingTaskId(null);
+      await onRefresh();
+      setStatusMsg(`Очищено ячеек за ${selectedDate}: ${res.deletedCount}.`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Ошибка очистки дня');
+    } finally {
+      setDupBusy(false);
     }
   };
 
@@ -588,11 +619,14 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                     isToday && task.status === 'ACTIVE'
                       ? Math.max(0, endMin * 60 - nowSecOfDay)
                       : 0;
+                  const isLockedFailed =
+                    task.status === 'FAILED' && strictModeGlobal && task.strict_locked === 1;
+                  const canEditOnTimeline = !isLockedFailed && task.status !== 'DONE';
 
                   return (
                     <div
                       key={task.id}
-                      className={`absolute left-14 right-2 rounded-[4px] border px-2.5 py-1 flex items-center justify-between gap-2 overflow-hidden z-10 ${styleCls}`}
+                      className={`group absolute left-14 right-2 rounded-[4px] border px-2.5 py-1 flex items-center justify-between gap-1.5 overflow-hidden z-10 ${styleCls}`}
                       style={{ top: `${topPx + 1}px`, height: `${heightPx - 2}px` }}
                     >
                       <div className="min-w-0 flex items-center gap-2">
@@ -601,13 +635,14 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                         </span>
                         <span className="text-xs font-medium truncate">{task.title}</span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {task.status === 'ACTIVE' && (
                           <>
                             <span className="font-mono text-[11px] font-bold text-[#10B981] tabular-nums">
                               {formatCountdownSeconds(remSec)}
                             </span>
                             <button
+                              type="button"
                               onClick={() => onEnterLockIn(task)}
                               className="px-1.5 py-0.5 bg-[#10B981] text-zinc-950 font-mono text-[9px] font-bold rounded-[2px]"
                             >
@@ -615,9 +650,34 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                             </button>
                           </>
                         )}
-                        <span className="font-mono text-[10px] font-semibold">
+                        <span className="hidden sm:inline font-mono text-[10px] font-semibold">
                           {STATUS_RU[task.status]}
                         </span>
+                        {canEditOnTimeline && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startEditTask(task);
+                            }}
+                            className="hidden sm:inline-flex p-0.5 rounded-[2px] opacity-75 hover:opacity-100 hover:text-[#10B981] transition-colors"
+                            title="Изменить ячейку"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDelete(task);
+                          }}
+                          className="p-0.5 rounded-[2px] opacity-80 hover:opacity-100 hover:bg-[#EF4444]/20 hover:text-[#EF4444] transition-colors"
+                          title="Удалить ячейку"
+                          aria-label="Удалить ячейку"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -763,6 +823,19 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                       }`}
                     >
                       ДАТА...
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dupBusy}
+                      onClick={handleClearDay}
+                      className={`px-2 py-1 border rounded-[3px] font-mono text-[10px] transition-colors ${
+                        confirmClearDay
+                          ? 'bg-[#EF4444] border-[#EF4444] text-zinc-950 font-bold'
+                          : 'bg-[#09090B] border-[#27272A] text-zinc-400 hover:text-[#EF4444] hover:border-[#EF4444]/60'
+                      }`}
+                      title="Удалить все ячейки за выбранный день"
+                    >
+                      {confirmClearDay ? 'ТОЧНО ОЧИСТИТЬ?' : 'ОЧИСТИТЬ ДЕНЬ'}
                     </button>
                   </div>
                 )}
@@ -920,7 +993,7 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                           {isLockedFailed ? (
                             <span
                               className="inline-flex items-center gap-1 px-2 py-1 bg-[#EF4444]/15 text-[#EF4444] font-mono text-[10px] font-semibold rounded-[2px]"
-                              title="Заблокировано жестким режимом"
+                              title="Статус зафиксирован жестким режимом"
                             >
                               <Lock className="w-3 h-3" />
                               ПРОВАЛ
@@ -948,15 +1021,16 @@ export const ScheduleView: React.FC<ScheduleViewProps> = ({
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              <button
-                                onClick={() => handleDelete(task)}
-                                className="p-1 text-zinc-500 hover:text-[#EF4444]"
-                                title="Удалить слот"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
                             </>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(task)}
+                            className="p-1 text-zinc-500 hover:text-[#EF4444]"
+                            title="Удалить слот"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     );

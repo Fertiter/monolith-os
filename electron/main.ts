@@ -4,6 +4,7 @@ import type { SqliteDatabase } from './db/seed';
 import {
   applySuggestedSchedule,
   applyWeeklyTemplateToRange,
+  clearTasksByDate,
   createDream,
   createHabit,
   createHabitsBatch,
@@ -187,6 +188,12 @@ function registerIpc() {
     deleteTask(db, id);
     updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
     scheduleDebouncedSync();
+  });
+  ipcMain.handle('tasks:clearDate', (_e, date: string) => {
+    const res = clearTasksByDate(db, date);
+    updateTrayTelemetry(db, () => mainWindow, quitApp, triggerLockIn);
+    if (res.deletedCount > 0) scheduleDebouncedSync();
+    return res;
   });
   ipcMain.handle('tasks:tickStrict', () => {
     const res = runStrictModeTick(db);

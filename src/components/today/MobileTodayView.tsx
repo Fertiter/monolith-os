@@ -8,6 +8,7 @@ import {
   Shield,
   ShieldAlert,
   Target,
+  Trash2,
   Wallet,
   Zap,
 } from 'lucide-react';
@@ -132,6 +133,19 @@ export const MobileTodayView: React.FC<MobileTodayViewProps> = ({
       await onRefresh();
     } catch (err: any) {
       setActionError(err?.message || 'Не удалось обновить слот');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteTask = async (t: Task) => {
+    setBusyKey(`del-task-${t.id}`);
+    setActionError('');
+    try {
+      await window.monolith.deleteTask(t.id);
+      await onRefresh();
+    } catch (err: any) {
+      setActionError(err?.message || 'Не удалось удалить слот');
     } finally {
       setBusyKey(null);
     }
@@ -464,6 +478,15 @@ export const MobileTodayView: React.FC<MobileTodayViewProps> = ({
                   >
                     {t.status}
                   </span>
+                  <button
+                    type="button"
+                    disabled={busyKey === `del-task-${t.id}`}
+                    onClick={() => void handleDeleteTask(t)}
+                    className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-[4px] text-zinc-500 hover:text-[#EF4444] hover:bg-[#EF4444]/10 transition-colors shrink-0"
+                    title="Удалить слот"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               );
             })}
